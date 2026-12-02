@@ -1,0 +1,6 @@
+{
+  "name": "StudyPilot AI",
+  "description": "Learn Smarter. Prepare Better. Achieve More. An AI-powered educational platform with RAG lecture assistant, notes, adaptive quizzes, flashcards, and study analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
