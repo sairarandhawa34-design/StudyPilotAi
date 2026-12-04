@@ -26,20 +26,22 @@ import type { PublicPageId } from '../components/PublicLayout.tsx';
 interface LandingPageProps {
   sectionView: 'home' | 'features' | 'pricing' | 'about' | 'contact';
   onNavigate: (page: PublicPageId) => void;
+  isAuthenticated?: boolean;
+  onGoToPortal?: () => void;
 }
 
 const FAQS = [
   {
-    q: 'How does StudyPilot AI prevent invented citations or off-syllabus answers?',
-    a: 'Every uploaded PDF or DOCX is parsed page-by-page, chunked, and embedded into vector storage. When you ask a question, the assistant retrieves only matching excerpts and cites the exact document title and page number. If your slides do not contain the answer, StudyPilot AI tells you directly instead of guessing.',
+    q: 'Does StudyPilot AI answer general academic questions across all subjects, not just CS?',
+    a: 'Yes! Ask anything across Mathematics, Physics, Chemistry, Biology, English Grammar & Essay Writing, General Knowledge, Pakistan Studies, Economics, History, or Programming (Python, Java, C++, JS). When you want answers strictly from your uploaded slides, switch scope to Documents Only or stay in Auto mode.',
   },
   {
-    q: 'Can explanations be simplified or translated into Urdu?',
-    a: 'Yes. Inside the AI Study Assistant you can switch modes between Simple English, Step-by-Step breakdown, Worked Examples, Chapter Summary, and Urdu Translation while preserving technical terms.',
+    q: 'How does StudyPilot AI prevent invented citations when reading my files?',
+    a: 'Every uploaded PDF, DOCX, PPTX, TXT, or MD file is parsed page/slide-by-slide, chunked, and embedded into vector storage. Document-grounded answers cite the exact file name and page/slide number, while general tutoring questions never fabricate PDF citations.',
   },
   {
-    q: 'How does the Weakness Detection System determine weak topics?',
-    a: 'It inspects your actual recorded quiz attempts and question-level accuracy by subject, chapter, and topic tag. Any topic below 70% accuracy triggers targeted revision advice and lowers recommended quiz difficulty until mastery improves.',
+    q: 'Can explanations be adjusted to my level or translated into Urdu?',
+    a: 'Yes. Inside the AI Study Assistant you have 11 learning modes: Standard, Simple Language, Beginner Level, Step-by-Step, Examples, Detailed, Short Summary, Document Summarize, English, Urdu (with Roman Urdu input), and Exam Prep.',
   },
   {
     q: 'Are teachers and administrators supported separately from students?',
@@ -51,8 +53,8 @@ const FEATURE_CARDS = [
   {
     category: 'student' as const,
     icon: Brain,
-    title: 'Grounded RAG Study Assistant',
-    desc: 'Ask questions across uploaded lecture slides with page-level citations, step-by-step explanations, worked examples, and Urdu translation.',
+    title: 'Universal AI Study Assistant & RAG',
+    desc: 'ChatGPT-style conversational tutor supporting all academic subjects in English, Urdu, and Roman Urdu—plus slide/page-cited answers from uploaded PDF, DOCX, and PPTX files.',
   },
   {
     category: 'student' as const,
@@ -63,14 +65,14 @@ const FEATURE_CARDS = [
   {
     category: 'student' as const,
     icon: BookOpen,
-    title: 'Timed AI Quiz Generator',
-    desc: 'Create Easy, Medium, or Hard quizzes with MCQs, True/False, Short, and Long questions with automatic grading and detailed review.',
+    title: 'Timed AI Quiz Generator & AI Coaching',
+    desc: 'Generate quizzes from uploaded documents OR any subject & topic. Includes auto-grading and personalized post-quiz AI remarks highlighting strengths, weak areas, and next steps.',
   },
   {
     category: 'student' as const,
     icon: Layers,
     title: 'Spaced-Repetition Flashcards',
-    desc: 'Auto-generate active recall decks from lecture PDFs, favorite key concepts, and schedule daily reviews using SM-2 intervals.',
+    desc: 'Auto-generate active recall decks from lecture PDFs or any subject topic, favorite key concepts, and schedule daily reviews using SM-2 intervals.',
   },
   {
     category: 'student' as const,
@@ -88,7 +90,7 @@ const FEATURE_CARDS = [
     category: 'teacher' as const,
     icon: GraduationCap,
     title: 'Teacher Classroom & Course Portal',
-    desc: 'Create structured courses with enrollment join codes, publish lecture materials, assign timed quizzes, and grade student submissions.',
+    desc: 'Create structured courses with enrollment join codes, publish PDF/DOCX/PPTX lecture materials, assign timed quizzes, and grade student submissions.',
   },
   {
     category: 'teacher' as const,
@@ -107,14 +109,14 @@ const FEATURE_CARDS = [
 const ROLE_PREVIEWS = {
   student: {
     label: 'Student Portal',
-    headline: 'From 90-slide lecture decks to targeted exam readiness',
+    headline: 'From lecture slides or any topic to measurable exam readiness',
     bullets: [
-      'Upload PDF, DOCX, TXT, or MD notes with live background extraction status',
-      'Ask syllabus questions in English or Urdu with exact document & page citations',
-      'Generate Short, Detailed, or Exam notes plus timed multi-format quizzes',
+      'Upload PDF, DOCX, PPTX, TXT, or MD notes with live page & slide extraction',
+      'Ask universal questions across all subjects (English, Urdu & Roman Urdu) or ground in files',
+      'Generate Short, Detailed, or Exam notes plus timed quizzes with post-quiz AI remarks',
       'Track chapter weakness below 70% and follow adaptive SM-2 flashcard intervals',
     ],
-    metricLabel: '10 Integrated Study Tools',
+    metricLabel: '11 AI Learning Modes',
   },
   teacher: {
     label: 'Teacher Portal',
@@ -151,7 +153,7 @@ const COMPARISON_ROWS = [
   { feature: 'Admin Console & AI Telemetry Logs', free: '—', premium: '—', institution: 'Included' },
 ];
 
-export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
+export function LandingPage({ sectionView, onNavigate, isAuthenticated, onGoToPortal }: LandingPageProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeRoleTab, setActiveRoleTab] = useState<'student' | 'teacher' | 'admin'>('student');
   const [featureCategory, setFeatureCategory] = useState<'all' | 'student' | 'teacher' | 'admin'>('all');
@@ -325,47 +327,47 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
     <div>
       {/* HERO SECTION (Shown on Home) */}
       {sectionView === 'home' && (
-        <section className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+        <section className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#090F20] sp-hero-wash">
           <div className="max-w-7xl mx-auto px-6 py-14 lg:py-20">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
               <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-                <div className="text-sm font-medium text-blue-600 dark:text-blue-400">
-                  StudyPilot AI · Academic Learning Platform
+                <div className="text-sm font-semibold text-violet-700 dark:text-violet-300">
+                  StudyPilot AI · Universal Academic Learning Platform
                 </div>
-                <h1 className="text-[clamp(2.25rem,4vw,3.5rem)] font-extrabold tracking-tight leading-[1.1] text-slate-900 dark:text-white text-balance">
+                <h1 className="text-[clamp(2.25rem,4vw,3.5rem)] font-extrabold tracking-tight leading-[1.1] text-[#0F172A] dark:text-white text-balance">
                   Learn Smarter. Prepare Better. Achieve More.
                 </h1>
                 <p className="text-base md:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                  Upload your lecture PDFs and DOCX notes to ask citation-backed questions, generate structured revision guides, run timed adaptive quizzes, and pinpoint weak chapters before exam day.
+                  Ask our universal AI tutor any question across sciences, math, programming, English, and Urdu—or upload PDF, DOCX, and PPTX slides for page-cited explanations, AI notes, diagnostic quizzes, and study schedules.
                 </p>
                 <div className="flex flex-wrap items-center gap-4 pt-2">
                   <button
                     type="button"
-                    onClick={() => onNavigate('register')}
-                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    onClick={() => (isAuthenticated && onGoToPortal ? onGoToPortal() : onNavigate('register'))}
+                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold rounded-xl sp-gradient-btn whitespace-nowrap shrink-0"
                   >
-                    Start Studying Free
+                    {isAuthenticated ? 'Open Study Workspace' : 'Start Studying Free'}
                     <ArrowRight className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('login')}
-                    className="px-5 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-violet-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0"
                   >
                     Sign In / Demo Accounts
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-1">
-                  <span>Page-cited RAG answers</span>
+                  <span>All Academic Subjects</span>
                   <span aria-hidden="true">·</span>
-                  <span>English & Urdu explanations</span>
+                  <span>PDF, DOCX & PPTX</span>
                   <span aria-hidden="true">·</span>
-                  <span>Student, Teacher & Admin portals</span>
+                  <span>English, Urdu & Roman Urdu</span>
                 </div>
               </div>
 
               <div className="lg:col-span-6">
-                <div className="h-full min-h-[300px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
+                <div className="h-full min-h-[300px] rounded-2xl overflow-hidden border border-violet-200/70 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 shadow-lg shadow-blue-950/5">
                   <img
                     src="/src/assets/images/hero_study_workspace_1796224325541.jpg"
                     alt="University student study desk with laptop and textbooks"
@@ -379,14 +381,14 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
             {/* 4-column summary strip directly below hero split */}
             <div className="mt-12 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-4 gap-6">
               {[
-                { label: 'Document Ingestion', value: 'PDF & DOCX', note: 'Page-level text & vector indexing' },
-                { label: 'Study Modalities', value: '6 Modes', note: 'Simple English, Steps, Examples, Urdu' },
-                { label: 'Assessment Engine', value: '4 Types', note: 'MCQ, True/False, Short & Long' },
-                { label: 'Memory Retention', value: 'SM-2', note: 'Spaced-repetition flashcard scheduling' },
+                { label: 'Document Ingestion', value: 'PDF · DOCX · PPTX', note: 'Page & slide-level RAG indexing' },
+                { label: 'Tutor Modalities', value: '11 Modes', note: 'Simple, Beginner, Steps, Urdu, Exam Prep' },
+                { label: 'Universal Curriculum', value: 'All Subjects', note: 'Science, Math, Coding, English & GK' },
+                { label: 'Post-Quiz Coaching', value: 'AI Remarks', note: 'Strengths, weak tags & study plan' },
               ].map((stat) => (
                 <div key={stat.label} className="space-y-1">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{stat.label}</div>
-                  <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">{stat.value}</div>
+                  <div className="text-xs font-medium text-violet-700 dark:text-violet-300">{stat.label}</div>
+                  <div className="text-2xl font-bold text-[#0F172A] dark:text-white tabular-nums">{stat.value}</div>
                   <div className="text-xs text-slate-600 dark:text-slate-400">{stat.note}</div>
                 </div>
               ))}
@@ -554,9 +556,11 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
                 const Icon = feat.icon;
                 const spanTwo = sectionView === 'home' && idx === 0;
                 return (
-                  <div
+                  <button
                     key={feat.title}
-                    className={`${spanTwo ? 'md:col-span-2' : ''} p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3`}
+                    type="button"
+                    onClick={() => (isAuthenticated && onGoToPortal ? onGoToPortal() : onNavigate('login'))}
+                    className={`${spanTwo ? 'md:col-span-2' : ''} text-start p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 transition-colors space-y-3`}
                   >
                     <div className="flex items-center justify-between">
                       <Icon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -566,7 +570,7 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
                     </div>
                     <h3 className="text-lg font-bold text-slate-900 dark:text-white">{feat.title}</h3>
                     <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{feat.desc}</p>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -760,14 +764,14 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
                   </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate('register')}
+                    onClick={() => (isAuthenticated && onGoToPortal ? onGoToPortal() : onNavigate('register'))}
                     className={`w-full py-2.5 px-4 text-sm font-semibold rounded-lg transition-colors ${
                       plan.featured
                         ? 'bg-blue-600 hover:bg-blue-700 text-white'
                         : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white'
                     }`}
                   >
-                    {plan.cta}
+                    {isAuthenticated ? 'Open Workspace' : plan.cta}
                   </button>
                 </div>
               );
@@ -779,7 +783,7 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
             <div className="space-y-4 pt-6">
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">Detailed Plan Comparison</h3>
               <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
-                <table className="w-full text-left text-sm">
+                <table className="w-full text-start text-sm">
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
                     <tr>
                       <th className="py-3.5 px-4 font-semibold">Capability</th>
@@ -818,7 +822,7 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
                 <button
                   type="button"
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-                  className="w-full flex items-center justify-between gap-4 text-left font-semibold text-slate-900 dark:text-white text-sm md:text-base"
+                  className="w-full flex items-center justify-between gap-4 text-start font-semibold text-slate-900 dark:text-white text-sm md:text-base"
                 >
                   <span>{item.q}</span>
                   <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${openFaq === idx ? 'rotate-180' : ''}`} />
@@ -936,7 +940,7 @@ export function LandingPage({ sectionView, onNavigate }: LandingPageProps) {
               <button
                 type="submit"
                 disabled={contactState.status === 'submitting'}
-                className="px-5 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors"
+                className="px-5 py-2.5 text-sm font-semibold rounded-xl sp-gradient-btn disabled:opacity-60"
               >
                 {contactState.status === 'submitting' ? 'Sending...' : 'Send Message'}
               </button>

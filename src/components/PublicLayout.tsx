@@ -30,15 +30,15 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[#F7F8FC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
       {/* Strictly 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0B1224]/95 backdrop-blur border-b border-slate-200/80 dark:border-slate-800/90">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single clean text element wordmark */}
           <button
             type="button"
             onClick={() => handleNav('home')}
-            className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
+            className="text-lg font-bold tracking-tight bg-gradient-to-r from-[#0F172A] via-blue-700 to-violet-700 dark:from-white dark:via-blue-300 dark:to-violet-300 bg-clip-text text-transparent whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
           >
             StudyPilot AI
           </button>
@@ -50,8 +50,8 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
                 key={item.id}
                 type="button"
                 onClick={() => handleNav(item.id)}
-                className={`whitespace-nowrap shrink-0 transition-colors hover:text-blue-600 dark:hover:text-blue-400 ${
-                  currentPage === item.id ? 'text-blue-600 dark:text-blue-400 font-semibold underline underline-offset-8 decoration-2' : ''
+                className={`whitespace-nowrap shrink-0 transition-colors hover:text-blue-600 dark:hover:text-violet-300 ${
+                  currentPage === item.id ? 'text-blue-700 dark:text-violet-300 font-semibold underline underline-offset-8 decoration-2 decoration-violet-500' : ''
                 }`}
               >
                 {item.label}
@@ -65,7 +65,7 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
               <button
                 type="button"
                 onClick={onGoToPortal}
-                className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-sm font-semibold rounded-lg sp-gradient-btn whitespace-nowrap shrink-0"
               >
                 Open Workspace
               </button>
@@ -73,7 +73,7 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
               <button
                 type="button"
                 onClick={() => handleNav('login')}
-                className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-sm font-semibold rounded-lg sp-gradient-btn whitespace-nowrap shrink-0"
               >
                 Sign In
               </button>
@@ -98,7 +98,7 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
                 key={item.id}
                 type="button"
                 onClick={() => handleNav(item.id)}
-                className="block w-full text-left py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600"
+                className="block w-full text-start py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600"
               >
                 {item.label}
               </button>
@@ -137,20 +137,22 @@ export function PublicLayout({ currentPage, onNavigate, onGoToPortal, children }
 
       <main className="flex-1">{children}</main>
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1224]">
         <div className="max-w-7xl mx-auto px-6 py-12 grid grid-cols-1 md:grid-cols-4 gap-8">
           <div className="md:col-span-2 space-y-3">
-            <div className="text-lg font-bold text-slate-900 dark:text-white">StudyPilot AI</div>
+            <div className="text-lg font-bold bg-gradient-to-r from-[#0F172A] via-blue-700 to-violet-700 dark:from-white dark:via-blue-300 dark:to-violet-300 bg-clip-text text-transparent">
+              StudyPilot AI
+            </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md leading-relaxed">
-              Learn Smarter. Prepare Better. Achieve More. Built for university, college, and school learners to turn lecture slides and textbooks into cited explanations, exam notes, adaptive quizzes, and structured revision plans.
+              Universal AI learning platform across sciences, humanities, programming, and languages. Turn PDF, DOCX, and PPTX lectures into cited explanations, exam notes, diagnostic quizzes, and personalized study schedules.
             </p>
             <div className="pt-2">
               <button
                 type="button"
                 onClick={toggleDarkMode}
-                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
               >
-                {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-violet-600" />}
                 {darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               </button>
             </div>

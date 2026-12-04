@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
+import type { WorkspaceNavContext, WorkspaceTab } from '../../components/WorkspaceLayout.tsx';
 import type { WeaknessReport } from '../../types/index.ts';
 
 interface AnalyticsResponse {
@@ -7,7 +8,11 @@ interface AnalyticsResponse {
   flashcardStats: { total: number; correct: number; incorrect: number };
 }
 
-export function AnalyticsPage() {
+export function AnalyticsPage({
+  onNavigate,
+}: {
+  onNavigate?: (tab: WorkspaceTab, ctx?: WorkspaceNavContext) => void;
+}) {
   const { apiFetch } = useAuth();
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,32 +68,48 @@ export function AnalyticsPage() {
 
       {/* Top Metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => onNavigate?.('student_quiz')}
+          className="text-start p-5 rounded-xl bg-white dark:bg-[#0E162B] border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">Overall Average</div>
           <div className="text-3xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
             {report.overallAveragePct}%
           </div>
-        </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('student_quiz')}
+          className="text-start p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">Quiz Attempts</div>
           <div className="text-3xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
             {report.totalAttempts}
           </div>
-        </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('student_adaptive')}
+          className="text-start p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">Weak Chapters (&lt;75%)</div>
           <div className="text-3xl font-bold text-red-600 dark:text-red-400 tabular-nums mt-1">
             {report.weakChapters.length}
           </div>
-        </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('student_flashcards')}
+          className="text-start p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">Flashcard Recall</div>
           <div className="text-3xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
             {flashcardStats.correct + flashcardStats.incorrect > 0
               ? `${Math.round((flashcardStats.correct / (flashcardStats.correct + flashcardStats.incorrect)) * 100)}%`
               : '—'}
           </div>
-        </div>
+        </button>
       </div>
 
       {/* SVG Line/Area Trend Visualization */}
@@ -99,7 +120,7 @@ export function AnalyticsPage() {
             <svg viewBox="0 0 600 175" className="w-full h-48 min-w-[420px]" role="img" aria-label="Score trend line chart">
               <defs>
                 <linearGradient id="scoreAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#2563eb" stopOpacity="0.25" />
+                  <stop offset="0%" stopColor="#7c3aed" stopOpacity="0.28" />
                   <stop offset="100%" stopColor="#2563eb" stopOpacity="0.02" />
                 </linearGradient>
               </defs>
@@ -166,8 +187,25 @@ export function AnalyticsPage() {
                   </div>
                   <p className="text-sm text-slate-900 dark:text-white font-medium">{rec.message}</p>
                 </div>
-                <div className="text-xs font-mono text-slate-600 dark:text-slate-300 shrink-0">
-                  Next Difficulty: <span className="font-bold text-blue-600 dark:text-blue-400">{rec.recommendedDifficulty}</span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                    Next Difficulty: <span className="font-bold text-blue-600 dark:text-blue-400">{rec.recommendedDifficulty}</span>
+                  </div>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate('student_quiz', {
+                          subject: rec.subject,
+                          chapter: rec.chapter,
+                          difficulty: rec.recommendedDifficulty,
+                        })
+                      }
+                      className="sp-gradient-btn px-3 py-1.5 text-xs font-semibold rounded-lg"
+                    >
+                      Practice
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -210,22 +248,22 @@ export function AnalyticsPage() {
           {report.frequentlyMissedTopics.length === 0 ? (
             <p className="text-sm text-slate-500">No missed topics recorded yet.</p>
           ) : (
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
                 <tr>
                   <th className="py-2">Topic</th>
-                  <th className="py-2 text-right">Missed</th>
-                  <th className="py-2 text-right">Accuracy</th>
+                  <th className="py-2 text-end">Missed</th>
+                  <th className="py-2 text-end">Accuracy</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {report.frequentlyMissedTopics.map((t) => (
                   <tr key={t.topic}>
                     <td className="py-2.5 font-medium text-slate-900 dark:text-white">{t.topic}</td>
-                    <td className="py-2.5 text-right font-mono tabular-nums text-red-600 dark:text-red-400">
+                    <td className="py-2.5 text-end font-mono tabular-nums text-red-600 dark:text-red-400">
                       {t.missCount}/{t.totalSeen}
                     </td>
-                    <td className="py-2.5 text-right font-mono tabular-nums">{t.accuracyPct}%</td>
+                    <td className="py-2.5 text-end font-mono tabular-nums">{t.accuracyPct}%</td>
                   </tr>
                 ))}
               </tbody>
@@ -236,20 +274,47 @@ export function AnalyticsPage() {
 
       {/* Adaptive Learning Engine */}
       <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-        <h2 className="text-base font-bold text-slate-900 dark:text-white">Adaptive Learning Path</h2>
+        <div className="flex items-center justify-between gap-4">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">Adaptive Learning Path</h2>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('student_adaptive')}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Open Adaptive Learning Workspace →
+            </button>
+          )}
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {report.adaptivePaths.map((ap) => (
-            <div key={ap.subject} className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900 dark:text-white">{ap.subject}</span>
-                <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
-                  {ap.currentMasteryPct}% Mastery
-                </span>
+            <div key={ap.subject} className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">{ap.subject}</span>
+                  <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                    {ap.currentMasteryPct}% Mastery
+                  </span>
+                </div>
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Recommended Quiz Level: {ap.recommendedDifficulty}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{ap.nextAction}</p>
               </div>
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Recommended Quiz Level: {ap.recommendedDifficulty}
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{ap.nextAction}</p>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate('student_quiz', {
+                      subject: ap.subject,
+                      difficulty: ap.recommendedDifficulty,
+                    })
+                  }
+                  className="w-full py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-lg"
+                >
+                  Start {ap.recommendedDifficulty} Quiz
+                </button>
+              )}
             </div>
           ))}
         </div>

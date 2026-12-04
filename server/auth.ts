@@ -16,6 +16,65 @@ export interface AuthUser {
 
 export interface AuthRequest extends Request {
   user?: AuthUser;
+  authToken?: string;
+}
+
+export const AUTH_COOKIE_NAME = 'studypilot_session';
+
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isSecureTransport(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || xfProto.split(',')[0].trim() === 'https';
+}
+
+export function setAuthCookie(req: Request, res: Response, token: string): void {
+  const secure = isSecureTransport(req);
+  const attrs = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${7 * 24 * 60 * 60}`,
+  ];
+  if (secure) {
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+export function clearAuthCookie(req: Request, res: Response): void {
+  const secure = isSecureTransport(req);
+  const attrs = [
+    `${AUTH_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (secure) {
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
 }
 
 interface TokenPayload {
@@ -75,13 +134,47 @@ export function verifyAuthToken(token: string): TokenPayload | null {
   }
 }
 
+function isSameOriginMutation(req: Request): boolean {
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (origin && host) {
+    try {
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  let token = '';
+  let fromCookie = false;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[AUTH_COOKIE_NAME]) {
+      token = cookies[AUTH_COOKIE_NAME];
+      fromCookie = true;
+    }
+  }
+
+  if (!token) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
-  const token = authHeader.slice(7).trim();
+
+  if (fromCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request rejected.' });
+      return;
+    }
+  }
+
   const payload = verifyAuthToken(token);
   if (!payload) {
     res.status(401).json({ error: 'Session expired, revoked, or invalid. Please sign in again.' });
@@ -100,7 +193,11 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
       token_version: number;
     } | undefined;
 
-  if (!row || !row.is_active) {
+  if (!row) {
+    res.status(401).json({ error: 'Account no longer exists. Please sign in again.' });
+    return;
+  }
+  if (!row.is_active) {
     res.status(403).json({ error: 'Account is inactive or unavailable.' });
     return;
   }
@@ -109,6 +206,7 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
     return;
   }
 
+  req.authToken = token;
   req.user = {
     id: row.id,
     email: row.email,

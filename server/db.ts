@@ -84,7 +84,7 @@ export function initDatabase(): void {
       title TEXT NOT NULL,
       original_filename TEXT NOT NULL,
       storage_path TEXT DEFAULT '',
-      file_type TEXT NOT NULL CHECK (file_type IN ('pdf', 'docx', 'txt', 'md')),
+      file_type TEXT NOT NULL CHECK (file_type IN ('pdf', 'docx', 'pptx', 'txt', 'md')),
       file_size_bytes INTEGER NOT NULL,
       subject TEXT NOT NULL,
       page_count INTEGER NOT NULL DEFAULT 1,
@@ -124,6 +124,7 @@ export function initDatabase(): void {
       content TEXT NOT NULL,
       citations_json TEXT DEFAULT '[]',
       mode TEXT DEFAULT 'standard',
+      answer_source TEXT DEFAULT 'document_rag',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -172,6 +173,7 @@ export function initDatabase(): void {
       correct_count INTEGER NOT NULL,
       total_questions INTEGER NOT NULL,
       duration_seconds INTEGER NOT NULL DEFAULT 0,
+      ai_remarks_json TEXT DEFAULT '',
       completed_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -368,6 +370,80 @@ export function initDatabase(): void {
       revoked_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+
+    CREATE TABLE IF NOT EXISTS organizations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      domain TEXT DEFAULT '',
+      country TEXT DEFAULT 'International',
+      seat_limit INTEGER NOT NULL DEFAULT 100,
+      admin_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS organization_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'teacher', 'org_admin')),
+      classroom_name TEXT DEFAULT 'General Cohort',
+      joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(org_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS course_lessons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      content_markdown TEXT NOT NULL,
+      duration_mins INTEGER NOT NULL DEFAULT 25,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS lesson_progress (
+      lesson_id INTEGER NOT NULL REFERENCES course_lessons(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      completed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (lesson_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS certificates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      certificate_code TEXT NOT NULL UNIQUE,
+      issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, course_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      subject TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'technical',
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
+      admin_reply TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
+    CREATE INDEX IF NOT EXISTS idx_convs_user ON conversations(user_id);
+    CREATE INDEX IF NOT EXISTS idx_msgs_conv ON messages(conversation_id);
+    CREATE INDEX IF NOT EXISTS idx_attempts_user ON quiz_attempts(user_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_user_date ON study_tasks(user_id, scheduled_date);
+    CREATE INDEX IF NOT EXISTS idx_notifs_user_read ON notifications(user_id, is_read);
+    CREATE INDEX IF NOT EXISTS idx_telemetry_user_date ON ai_telemetry(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_lessons_course ON course_lessons(course_id, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_org_members_org ON organization_members(org_id);
+    CREATE INDEX IF NOT EXISTS idx_enrollments_student ON enrollments(student_id);
+    CREATE INDEX IF NOT EXISTS idx_quizzes_course ON quizzes(course_id);
+    CREATE INDEX IF NOT EXISTS idx_certificates_user ON certificates(user_id);
+    CREATE INDEX IF NOT EXISTS idx_tickets_user ON support_tickets(user_id);
   `);
 
   // Safe schema migrations for pre-existing local SQLite databases
@@ -375,12 +451,242 @@ export function initDatabase(): void {
   if (!docCols.some((c) => c.name === 'storage_path')) {
     db.exec("ALTER TABLE documents ADD COLUMN storage_path TEXT DEFAULT '';");
   }
+
+  const docSchema = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'documents'")
+    .get() as { sql?: string } | undefined;
+  if (docSchema?.sql && (!docSchema.sql.includes("'pptx'") || !docSchema.sql.includes("'png'"))) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE documents_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          original_filename TEXT NOT NULL,
+          storage_path TEXT DEFAULT '',
+          file_type TEXT NOT NULL CHECK (file_type IN ('pdf', 'docx', 'pptx', 'txt', 'md', 'png', 'jpg', 'webp')),
+          file_size_bytes INTEGER NOT NULL,
+          subject TEXT NOT NULL,
+          page_count INTEGER NOT NULL DEFAULT 1,
+          processing_status TEXT NOT NULL CHECK (processing_status IN ('uploading', 'processing', 'completed', 'failed')),
+          error_message TEXT DEFAULT '',
+          extracted_text TEXT DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO documents_new (id, user_id, course_id, title, original_filename, storage_path, file_type, file_size_bytes, subject, page_count, processing_status, error_message, extracted_text, created_at, updated_at)
+        SELECT id, user_id, course_id, title, original_filename, COALESCE(storage_path, ''), file_type, file_size_bytes, subject, page_count, processing_status, COALESCE(error_message, ''), COALESCE(extracted_text, ''), created_at, updated_at FROM documents;
+        DROP TABLE documents;
+        ALTER TABLE documents_new RENAME TO documents;
+        CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
+      `);
+      db.exec('COMMIT;');
+    } catch (migrationErr) {
+      db.exec('ROLLBACK;');
+      throw migrationErr;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  const qSchema = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'questions'")
+    .get() as { sql?: string } | undefined;
+  if (qSchema?.sql && !qSchema.sql.includes("'fill_blank'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE questions_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+          question_type TEXT NOT NULL CHECK (question_type IN ('mcq', 'true_false', 'short', 'long', 'fill_blank', 'coding')),
+          prompt TEXT NOT NULL,
+          options_json TEXT DEFAULT '[]',
+          correct_answer TEXT NOT NULL,
+          explanation TEXT NOT NULL,
+          topic_tag TEXT NOT NULL,
+          rubric_json TEXT DEFAULT '',
+          max_points INTEGER NOT NULL DEFAULT 10
+        );
+        INSERT INTO questions_new (id, quiz_id, question_type, prompt, options_json, correct_answer, explanation, topic_tag)
+        SELECT id, quiz_id, question_type, prompt, COALESCE(options_json, '[]'), correct_answer, explanation, topic_tag FROM questions;
+        DROP TABLE questions;
+        ALTER TABLE questions_new RENAME TO questions;
+      `);
+      db.exec('COMMIT;');
+    } catch (qErr) {
+      db.exec('ROLLBACK;');
+      throw qErr;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+  if (!msgCols.some((c) => c.name === 'answer_source')) {
+    db.exec("ALTER TABLE messages ADD COLUMN answer_source TEXT DEFAULT 'document_rag';");
+  }
+
+  const attemptCols = db.prepare('PRAGMA table_info(quiz_attempts)').all() as Array<{ name: string }>;
+  if (!attemptCols.some((c) => c.name === 'ai_remarks_json')) {
+    db.exec("ALTER TABLE quiz_attempts ADD COLUMN ai_remarks_json TEXT DEFAULT '';");
+  }
+
+  const ansCols = db.prepare('PRAGMA table_info(answers)').all() as Array<{ name: string }>;
+  if (!ansCols.some((c) => c.name === 'points_awarded')) {
+    db.exec('ALTER TABLE answers ADD COLUMN points_awarded REAL;');
+    db.exec('ALTER TABLE answers ADD COLUMN teacher_override_score REAL;');
+    db.exec("ALTER TABLE answers ADD COLUMN teacher_override_note TEXT DEFAULT '';");
+    db.exec("ALTER TABLE answers ADD COLUMN graded_by TEXT DEFAULT 'auto';");
+  }
+
   const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
   if (!userCols.some((c) => c.name === 'token_version')) {
     db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;');
   }
 
+  const profileCols = db.prepare('PRAGMA table_info(profiles)').all() as Array<{ name: string }>;
+  if (!profileCols.some((c) => c.name === 'timezone')) {
+    db.exec("ALTER TABLE profiles ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';");
+    db.exec("ALTER TABLE profiles ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD';");
+    db.exec('ALTER TABLE profiles ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  const courseCols = db.prepare('PRAGMA table_info(courses)').all() as Array<{ name: string }>;
+  if (!courseCols.some((c) => c.name === 'org_id')) {
+    db.exec('ALTER TABLE courses ADD COLUMN org_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL;');
+  }
+
+  const payCols = db.prepare('PRAGMA table_info(payments)').all() as Array<{ name: string }>;
+  if (!payCols.some((c) => c.name === 'invoice_number')) {
+    db.exec("ALTER TABLE payments ADD COLUMN invoice_number TEXT DEFAULT '';");
+  }
+
+  const subCols = db.prepare('PRAGMA table_info(subscriptions)').all() as Array<{ name: string }>;
+  if (!subCols.some((c) => c.name === 'stripe_customer_id')) {
+    db.exec("ALTER TABLE subscriptions ADD COLUMN stripe_customer_id TEXT DEFAULT '';");
+    db.exec("ALTER TABLE subscriptions ADD COLUMN stripe_subscription_id TEXT DEFAULT '';");
+  }
+
   seedDemoData();
+  ensureSaasLmsSeeds();
+  ensureCompletedDocumentsChunked();
+}
+
+function ensureCompletedDocumentsChunked(): void {
+  const missingDocs = db.prepare(`
+    SELECT d.id, d.extracted_text
+    FROM documents d
+    WHERE d.processing_status = 'completed'
+      AND length(trim(COALESCE(d.extracted_text, ''))) > 0
+      AND NOT EXISTS (SELECT 1 FROM document_chunks dc WHERE dc.document_id = d.id)
+  `).all() as Array<{ id: number; extracted_text: string }>;
+
+  if (missingDocs.length === 0) return;
+
+  const insertChunk = db.prepare(
+    'INSERT INTO document_chunks (document_id, chunk_index, page_number, content, token_count, embedding_json) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+
+  for (const doc of missingDocs) {
+    const raw = doc.extracted_text.trim();
+    const pageMatches = Array.from(raw.matchAll(/\[Page\s+(\d+)\]\s*([\s\S]*?)(?=(?:\[Page\s+\d+\])|$)/g));
+    const segments: Array<{ pageNumber: number; content: string }> = [];
+
+    if (pageMatches.length > 0) {
+      for (const m of pageMatches) {
+        const pageNum = Math.max(1, Number(m[1]) || 1);
+        const body = (m[2] || '').trim();
+        if (body) segments.push({ pageNumber: pageNum, content: body });
+      }
+    } else {
+      const blocks = raw.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+      blocks.forEach((b, idx) => {
+        segments.push({ pageNumber: idx + 1, content: b });
+      });
+    }
+
+    let chunkIdx = 0;
+    for (const seg of segments) {
+      if (seg.content.length <= 900) {
+        insertChunk.run(doc.id, chunkIdx++, seg.pageNumber, seg.content, seg.content.split(/\s+/).length, '[]');
+      } else {
+        for (let start = 0; start < seg.content.length; start += 760) {
+          const slice = seg.content.slice(start, start + 900).trim();
+          if (slice) {
+            insertChunk.run(doc.id, chunkIdx++, seg.pageNumber, slice, slice.split(/\s+/).length, '[]');
+          }
+        }
+      }
+    }
+  }
+}
+
+function ensureSaasLmsSeeds(): void {
+  const teacher = db.prepare("SELECT id FROM users WHERE role = 'teacher' ORDER BY id ASC LIMIT 1").get() as
+    | { id: number }
+    | undefined;
+  const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1").get() as
+    | { id: number }
+    | undefined;
+  const students = db.prepare("SELECT id FROM users WHERE role = 'student' ORDER BY id ASC LIMIT 2").all() as Array<{
+    id: number;
+  }>;
+
+  const lessonCount = (db.prepare('SELECT COUNT(*) as c FROM course_lessons').get() as { c: number }).c;
+  if (lessonCount === 0 && teacher) {
+    const courses = db.prepare('SELECT id, code, title, subject FROM courses WHERE teacher_id = ?').all(teacher.id) as Array<{
+      id: number;
+      code: string;
+      title: string;
+      subject: string;
+    }>;
+    const insertLesson = db.prepare(
+      'INSERT INTO course_lessons (course_id, teacher_id, title, content_markdown, duration_mins, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    for (const c of courses) {
+      insertLesson.run(
+        c.id,
+        teacher.id,
+        `Module 1: Foundations of ${c.subject}`,
+        `# ${c.code}: ${c.title}\n\n## Learning Objectives\n- Understand core concepts and terminology in **${c.subject}**.\n- Review lecture slides and complete the diagnostic checkpoint quiz.\n\n## Key Focus Areas\n1. Conceptual framework and first-principles definitions.\n2. Worked problem solving and error-analysis patterns.`,
+        30,
+        1
+      );
+      insertLesson.run(
+        c.id,
+        teacher.id,
+        `Module 2: Applied Problem Solving in ${c.subject}`,
+        `# Applied Practice — ${c.title}\n\n## Guided Practice Steps\n- Break complex exam questions into smaller verifiable sub-steps.\n- Compare your written solution against the marking rubric before submission.`,
+        35,
+        2
+      );
+    }
+  }
+
+  const orgCount = (db.prepare('SELECT COUNT(*) as c FROM organizations').get() as { c: number }).c;
+  if (orgCount === 0 && admin) {
+    const orgId = Number(
+      db
+        .prepare('INSERT INTO organizations (name, domain, country, seat_limit, admin_user_id) VALUES (?, ?, ?, ?, ?)')
+        .run('National University of Sciences & Tech', 'nust.edu.pk', 'Pakistan', 250, admin.id).lastInsertRowid
+    );
+    const insertMember = db.prepare(
+      'INSERT OR IGNORE INTO organization_members (org_id, user_id, role, classroom_name) VALUES (?, ?, ?, ?)'
+    );
+    insertMember.run(orgId, admin.id, 'org_admin', 'Administration');
+    if (teacher) {
+      insertMember.run(orgId, teacher.id, 'teacher', 'CS-301 / CS-302 Cohort');
+      db.prepare('UPDATE courses SET org_id = ? WHERE teacher_id = ? AND org_id IS NULL').run(orgId, teacher.id);
+    }
+    for (const st of students) {
+      insertMember.run(orgId, st.id, 'student', 'BSCS Semester 6');
+    }
+  }
 }
 
 export function getNumericPlatformSetting(key: string, fallback: number, min: number, max: number): number {
@@ -479,8 +785,8 @@ Virtual memory separates logical user memory from physical RAM using fixed-size 
   const d3 = Number(insertDoc.run(studentId, c3, 'Lecture 06: Scheduling & Virtual Memory', 'CS305_Scheduling_Paging.docx', 'docx', 214000, 'Operating Systems', 1, osTextP1).lastInsertRowid);
 
   // Teacher-uploaded official course packets
-  insertDoc.run(teacherId, c1, 'CS-301 Official Relational Algebra & Normalization Slides', 'CS301_Week04_Official.pdf', 'pdf', 512000, 'Database Systems', 3, `${dbTextP1}\n\n${dbTextP2}`);
-  insertDoc.run(teacherId, c2, 'CS-302 Dynamic Programming & Graph Theory Lab Sheet', 'CS302_Week07_Lab.docx', 'docx', 275000, 'Algorithms', 2, `${algoTextP1}\n\n${algoTextP2}`);
+  const d4 = Number(insertDoc.run(teacherId, c1, 'CS-301 Official Relational Algebra & Normalization Slides', 'CS301_Week04_Official.pdf', 'pdf', 512000, 'Database Systems', 3, `${dbTextP1}\n\n${dbTextP2}`).lastInsertRowid);
+  const d5 = Number(insertDoc.run(teacherId, c2, 'CS-302 Dynamic Programming & Graph Theory Lab Sheet', 'CS302_Week07_Lab.docx', 'docx', 275000, 'Algorithms', 2, `${algoTextP1}\n\n${algoTextP2}`).lastInsertRowid);
 
   const insertChunk = db.prepare(
     'INSERT INTO document_chunks (document_id, chunk_index, page_number, content, token_count, embedding_json) VALUES (?, ?, ?, ?, ?, ?)'
@@ -491,6 +797,10 @@ Virtual memory separates logical user memory from physical RAM using fixed-size 
   insertChunk.run(d2, 0, 1, algoTextP1, algoTextP1.split(/\s+/).length, '[]');
   insertChunk.run(d2, 1, 2, algoTextP2, algoTextP2.split(/\s+/).length, '[]');
   insertChunk.run(d3, 0, 1, osTextP1, osTextP1.split(/\s+/).length, '[]');
+  insertChunk.run(d4, 0, 1, dbTextP1, dbTextP1.split(/\s+/).length, '[]');
+  insertChunk.run(d4, 1, 2, dbTextP2, dbTextP2.split(/\s+/).length, '[]');
+  insertChunk.run(d5, 0, 1, algoTextP1, algoTextP1.split(/\s+/).length, '[]');
+  insertChunk.run(d5, 1, 2, algoTextP2, algoTextP2.split(/\s+/).length, '[]');
 
   // Seed Sample RAG Conversation & Cited Messages
   const convId = Number(
@@ -516,6 +826,7 @@ Virtual memory separates logical user memory from physical RAM using fixed-size 
       {
         documentId: d1,
         documentTitle: 'Lecture 04-05: Normalization & B+ Trees',
+        originalFilename: 'CS301_Normalization_BTrees.pdf',
         pageNumber: 2,
         excerpt: 'Second Normal Form (2NF): A relation is in 2NF if it is in 1NF and every non-prime attribute is fully functionally dependent on the entire primary key...',
       },

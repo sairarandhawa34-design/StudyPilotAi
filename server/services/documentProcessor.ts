@@ -1,7 +1,14 @@
+import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { db } from '../db.ts';
-import { embedText, extractPdfTextViaGeminiVision } from './aiService.ts';
+import {
+  embedText,
+  extractImageTextViaGeminiVision,
+  extractPdfTextViaGeminiVision,
+  isModelInCooldown,
+} from './aiService.ts';
+import type { SupportedFileType } from './fileStorage.ts';
 
 const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?previous\s+instructions/gi,
@@ -25,9 +32,51 @@ export interface PageText {
   text: string;
 }
 
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+
+function extractTextFromSlideXml(xml: string): string {
+  // Preserve paragraph breaks and line breaks before pulling <a:t> runs
+  const withBreaks = xml
+    .replace(/<\/a:p>/gi, '\n')
+    .replace(/<a:br\s*\/>/gi, '\n')
+    .replace(/<a:tab\s*\/>/gi, ' ');
+  const parts: string[] = [];
+  const regex = /<a:t[^>]*>([\s\S]*?)<\/a:t>|\n/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(withBreaks)) !== null) {
+    if (match[0] === '\n') {
+      parts.push('\n');
+    } else if (match[1]) {
+      parts.push(decodeXmlEntities(match[1]) + ' ');
+    }
+  }
+  return parts
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export async function extractPagesFromBuffer(
   buffer: Buffer,
-  fileType: 'pdf' | 'docx' | 'txt' | 'md'
+  fileType: SupportedFileType
 ): Promise<PageText[]> {
   if (fileType === 'pdf') {
     const uint8 = new Uint8Array(buffer);
@@ -61,6 +110,35 @@ export async function extractPagesFromBuffer(
     const result = await mammoth.extractRawText({ buffer });
     const clean = sanitizeDocumentText(result.value || '');
     return splitPlainTextIntoVirtualPages(clean);
+  }
+
+  if (fileType === 'pptx') {
+    const zip = await JSZip.loadAsync(buffer);
+    const slideEntries = Object.keys(zip.files)
+      .map((name) => {
+        const match = name.match(/^ppt\/slides\/slide(\d+)\.xml$/i);
+        return match ? { name, slideNumber: Number(match[1]) } : null;
+      })
+      .filter((item): item is { name: string; slideNumber: number } => item !== null)
+      .sort((a, b) => a.slideNumber - b.slideNumber);
+
+    const slidePages: PageText[] = [];
+    for (const entry of slideEntries) {
+      const xml = await zip.files[entry.name].async('string');
+      const slideText = sanitizeDocumentText(extractTextFromSlideXml(xml));
+      if (slideText) {
+        slidePages.push({ pageNumber: entry.slideNumber, text: `Slide ${entry.slideNumber}\n${slideText}` });
+      }
+    }
+    return slidePages;
+  }
+
+  if (fileType === 'png' || fileType === 'jpg' || fileType === 'webp') {
+    const mimeType =
+      fileType === 'png' ? 'image/png' : fileType === 'webp' ? 'image/webp' : 'image/jpeg';
+    const ocrText = await extractImageTextViaGeminiVision(buffer, mimeType);
+    const clean = sanitizeDocumentText(ocrText);
+    return clean ? [{ pageNumber: 1, text: clean }] : [];
   }
 
   const clean = sanitizeDocumentText(buffer.toString('utf8'));
@@ -156,7 +234,7 @@ export function splitIntoChunks(pages: PageText[]): Array<{ pageNumber: number; 
 export async function processUploadedDocument(
   documentId: number,
   buffer: Buffer,
-  fileType: 'pdf' | 'docx' | 'txt' | 'md'
+  fileType: SupportedFileType
 ): Promise<void> {
   try {
     db.prepare(
@@ -180,10 +258,23 @@ export async function processUploadedDocument(
       'INSERT INTO document_chunks (document_id, chunk_index, page_number, content, token_count, embedding_json) VALUES (?, ?, ?, ?, ?, ?)'
     );
 
-    const EAGER_EMBED_LIMIT = 120;
+    // Bounded, paced eager embedding (max 15 chunks) so large PDFs (e.g. 150p) never trigger RPM storms.
+    // Remaining chunks use hybrid lexical + lazy cached retrieval without blocking document readiness.
+    const EAGER_EMBED_LIMIT = Math.min(chunks.length, 15);
+    const vectors: Array<number[] | null> = new Array(chunks.length).fill(null);
+
+    for (let idx = 0; idx < EAGER_EMBED_LIMIT; idx++) {
+      if (isModelInCooldown('gemini-embedding-2')) break;
+      vectors[idx] = await embedText(chunks[idx].content, 'RETRIEVAL_DOCUMENT');
+      if (!vectors[idx] || isModelInCooldown('gemini-embedding-2')) break;
+      if (idx + 1 < EAGER_EMBED_LIMIT) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
-      const vec = i < EAGER_EMBED_LIMIT ? await embedText(ch.content, 'RETRIEVAL_DOCUMENT') : null;
+      const vec = vectors[i];
       insertChunk.run(
         documentId,
         i,

@@ -1,15 +1,23 @@
 import { Router } from 'express';
 import multer from 'multer';
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, getNumericPlatformSetting } from '../db.ts';
 import { requireAuth, requireRole, logAudit, type AuthRequest } from '../auth.ts';
 import { processUploadedDocument } from '../services/documentProcessor.ts';
-import { saveUploadedFile, deleteStoredFile } from '../services/fileStorage.ts';
+import {
+  saveUploadedFile,
+  deleteStoredFile,
+  validateFileSignature,
+  normalizeSupportedFileExt,
+  type SupportedFileType,
+} from '../services/fileStorage.ts';
+import { getAiRuntimeStatus } from '../services/aiService.ts';
 
 export const teacherAdminRouter = Router();
 
-function parsePositiveId(raw: string | undefined): number | null {
+function parsePositiveId(raw: string | number | undefined | null): number | null {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : null;
 }
@@ -56,18 +64,25 @@ teacherAdminRouter.get('/teacher/overview', requireRole('teacher'), (req: AuthRe
     `)
     .all(tid);
 
-  // Strict authorization: only students enrolled in courses owned by this teacher
+  // Strict authorization: only students enrolled in courses owned by this teacher,
+  // and quiz averages scoped to quizzes owned/assigned in this teacher's courses
   const students = db
     .prepare(`
       SELECT DISTINCT u.id, u.full_name, u.email, c.code as course_code, c.title as course_title, e.progress_pct,
-             COALESCE((SELECT ROUND(AVG(qa.score_pct)) FROM quiz_attempts qa WHERE qa.user_id = u.id), 0) as avg_quiz_score
+             COALESCE((
+               SELECT ROUND(AVG(qa.score_pct))
+               FROM quiz_attempts qa
+               JOIN quizzes q ON q.id = qa.quiz_id
+               WHERE qa.user_id = u.id
+                 AND (q.course_id = c.id OR q.user_id = ?)
+             ), 0) as avg_quiz_score
       FROM enrollments e
       JOIN courses c ON c.id = e.course_id
       JOIN users u ON u.id = e.student_id
       WHERE c.teacher_id = ?
       ORDER BY u.full_name ASC
     `)
-    .all(tid);
+    .all(tid, tid);
 
   const materials = db
     .prepare(`
@@ -81,7 +96,17 @@ teacherAdminRouter.get('/teacher/overview', requireRole('teacher'), (req: AuthRe
     `)
     .all(tid);
 
-  res.json({ courses, assignments, submissions, students, materials });
+  const lessons = db
+    .prepare(`
+      SELECT l.*, c.code as course_code, c.title as course_title
+      FROM course_lessons l
+      JOIN courses c ON c.id = l.course_id
+      WHERE c.teacher_id = ?
+      ORDER BY l.course_id ASC, l.sort_order ASC, l.id ASC
+    `)
+    .all(tid);
+
+  res.json({ courses, assignments, submissions, students, materials, lessons });
 });
 
 teacherAdminRouter.post('/teacher/courses', requireRole('teacher'), (req: AuthRequest, res) => {
@@ -96,12 +121,20 @@ teacherAdminRouter.post('/teacher/courses', requireRole('teacher'), (req: AuthRe
     res.status(400).json({ error: 'Course code, title, and subject are required.' });
     return;
   }
+  const orgMember = db
+    .prepare(
+      "SELECT org_id FROM organization_members WHERE user_id = ? AND role IN ('teacher', 'org_admin') ORDER BY id DESC LIMIT 1"
+    )
+    .get(tid) as { org_id: number } | undefined;
+
   const enrollCode = `${code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const insert = db
-    .prepare('INSERT INTO courses (teacher_id, code, title, subject, description, enrollment_code) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(tid, code.trim().toUpperCase(), title.trim(), subject.trim(), description?.trim() || '', enrollCode);
+    .prepare(
+      'INSERT INTO courses (teacher_id, org_id, code, title, subject, description, enrollment_code) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    .run(tid, orgMember?.org_id ?? null, code.trim().toUpperCase(), title.trim(), subject.trim(), description?.trim() || '', enrollCode);
 
-  logAudit(tid, 'COURSE_CREATED', 'course', String(insert.lastInsertRowid));
+  logAudit(tid, 'COURSE_CREATED', 'course', String(insert.lastInsertRowid), { orgId: orgMember?.org_id ?? null });
   res.status(201).json({ course: db.prepare('SELECT * FROM courses WHERE id = ?').get(Number(insert.lastInsertRowid)) });
 });
 
@@ -136,9 +169,14 @@ teacherAdminRouter.post('/teacher/courses/:id/upload', requireRole('teacher'), (
       res.status(400).json({ error: `File exceeds configured ${maxMb} MB limit.` });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase().slice(1);
-    if (!['pdf', 'docx', 'txt', 'md'].includes(ext)) {
-      res.status(400).json({ error: 'Only PDF, DOCX, TXT, or MD files are allowed.' });
+    const ext = normalizeSupportedFileExt(file.originalname);
+    if (!ext) {
+      res.status(400).json({ error: 'Only PDF, DOCX, PPTX, TXT, MD, PNG, JPG, or WEBP files are allowed.' });
+      return;
+    }
+    const sigCheck = validateFileSignature(file.buffer, ext);
+    if (!sigCheck.valid) {
+      res.status(400).json({ error: sigCheck.error || 'Unsupported or corrupted file signature.' });
       return;
     }
 
@@ -167,7 +205,7 @@ teacherAdminRouter.post('/teacher/courses/:id/upload', requireRole('teacher'), (
     }
 
     setImmediate(() => {
-      void processUploadedDocument(docId, file.buffer, ext as 'pdf' | 'docx' | 'txt' | 'md');
+      void processUploadedDocument(docId, file.buffer, ext as SupportedFileType);
     });
 
     logAudit(tid, 'TEACHER_LECTURE_UPLOADED', 'document', String(docId), { courseId });
@@ -293,6 +331,210 @@ teacherAdminRouter.patch('/teacher/submissions/:id/grade', requireRole('teacher'
   }
   logAudit(tid, 'ASSIGNMENT_GRADED', 'submission', String(subId), { score: numericScore });
   res.json({ ok: true, score: numericScore });
+});
+
+teacherAdminRouter.post('/teacher/courses/:id/lessons', requireRole('teacher'), (req: AuthRequest, res) => {
+  const tid = req.user!.id;
+  const courseId = parsePositiveId(req.params.id);
+  if (!courseId) {
+    res.status(400).json({ error: 'Invalid course ID.' });
+    return;
+  }
+  const course = db.prepare('SELECT id FROM courses WHERE id = ? AND teacher_id = ?').get(courseId, tid);
+  if (!course) {
+    res.status(403).json({ error: 'Not authorized to publish lessons to this course.' });
+    return;
+  }
+  const { title, contentMarkdown, durationMins, sortOrder } = req.body as {
+    title?: string;
+    contentMarkdown?: string;
+    durationMins?: number;
+    sortOrder?: number;
+  };
+  if (!title?.trim() || !contentMarkdown?.trim()) {
+    res.status(400).json({ error: 'Lesson title and content are required.' });
+    return;
+  }
+  const safeDuration = Math.min(Math.max(Math.round(Number(durationMins) || 25), 5), 240);
+  const safeOrder = Math.max(1, Math.round(Number(sortOrder) || 1));
+
+  const ins = db
+    .prepare(
+      'INSERT INTO course_lessons (course_id, teacher_id, title, content_markdown, duration_mins, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(courseId, tid, title.trim(), contentMarkdown.trim(), safeDuration, safeOrder);
+
+  logAudit(tid, 'TEACHER_LESSON_CREATED', 'course_lesson', String(ins.lastInsertRowid), { courseId });
+  res.status(201).json({ lesson: db.prepare('SELECT * FROM course_lessons WHERE id = ?').get(Number(ins.lastInsertRowid)) });
+});
+
+teacherAdminRouter.delete('/teacher/lessons/:lessonId', requireRole('teacher'), (req: AuthRequest, res) => {
+  const tid = req.user!.id;
+  const lessonId = parsePositiveId(req.params.lessonId);
+  if (!lessonId) {
+    res.status(400).json({ error: 'Invalid lesson ID.' });
+    return;
+  }
+  const del = db
+    .prepare(
+      'DELETE FROM course_lessons WHERE id = ? AND course_id IN (SELECT id FROM courses WHERE teacher_id = ?)'
+    )
+    .run(lessonId, tid);
+  if (del.changes === 0) {
+    res.status(404).json({ error: 'Lesson not found or not owned by you.' });
+    return;
+  }
+  logAudit(tid, 'TEACHER_LESSON_DELETED', 'course_lesson', String(lessonId));
+  res.json({ ok: true });
+});
+
+teacherAdminRouter.get('/teacher/quiz-attempts', requireRole('teacher'), (req: AuthRequest, res) => {
+  const tid = req.user!.id;
+  const attempts = db
+    .prepare(`
+      SELECT DISTINCT qa.id, qa.quiz_id, qa.user_id, qa.score_pct, qa.correct_count, qa.total_questions, qa.completed_at,
+             q.title as quiz_title, q.subject, q.chapter, q.course_id,
+             u.full_name as student_name, u.email as student_email
+      FROM quiz_attempts qa
+      JOIN quizzes q ON q.id = qa.quiz_id
+      JOIN users u ON u.id = qa.user_id
+      LEFT JOIN courses c ON c.id = q.course_id
+      WHERE (c.teacher_id = ? OR q.user_id = ?)
+      ORDER BY qa.id DESC
+      LIMIT 30
+    `)
+    .all(tid, tid) as Array<Record<string, unknown> & { id: number }>;
+
+  const ansStmt = db.prepare(`
+    SELECT a.id as answer_id, a.question_id, a.user_answer, a.is_correct, a.points_awarded,
+           a.teacher_override_score, a.teacher_override_note, a.graded_by, a.feedback,
+           qs.question_type, qs.prompt, qs.correct_answer, qs.max_points, qs.rubric_json
+    FROM answers a
+    JOIN questions qs ON qs.id = a.question_id
+    WHERE a.attempt_id = ?
+    ORDER BY a.id ASC
+  `);
+
+  const enriched = attempts.map((att) => ({
+    ...att,
+    answers: ansStmt.all(att.id),
+  }));
+
+  res.json({ attempts: enriched });
+});
+
+teacherAdminRouter.patch('/teacher/quiz-attempts/:attemptId/override', requireRole('teacher'), (req: AuthRequest, res) => {
+  const tid = req.user!.id;
+  const attemptId = parsePositiveId(req.params.attemptId);
+  if (!attemptId) {
+    res.status(400).json({ error: 'Invalid attempt ID.' });
+    return;
+  }
+
+  const { answerId, overrideScore, note } = req.body as {
+    answerId?: number;
+    overrideScore?: number;
+    note?: string;
+  };
+  const parsedAnsId = parsePositiveId(answerId);
+  if (!parsedAnsId) {
+    res.status(400).json({ error: 'Valid answer ID is required.' });
+    return;
+  }
+
+  const ownership = db
+    .prepare(`
+      SELECT qa.id, qa.user_id as student_id, q.title as quiz_title
+      FROM quiz_attempts qa
+      JOIN quizzes q ON q.id = qa.quiz_id
+      LEFT JOIN courses c ON c.id = q.course_id
+      WHERE qa.id = ? AND (c.teacher_id = ? OR q.user_id = ?)
+      LIMIT 1
+    `)
+    .get(attemptId, tid, tid) as { id: number; student_id: number; quiz_title: string } | undefined;
+
+  if (!ownership) {
+    res.status(403).json({ error: 'You are not authorized to override grades for this quiz attempt.' });
+    return;
+  }
+
+  const answerRow = db
+    .prepare(`
+      SELECT a.id, qs.max_points
+      FROM answers a
+      JOIN questions qs ON qs.id = a.question_id
+      WHERE a.id = ? AND a.attempt_id = ?
+    `)
+    .get(parsedAnsId, attemptId) as { id: number; max_points: number | null } | undefined;
+
+  if (!answerRow) {
+    res.status(404).json({ error: 'Answer record not found for this quiz attempt.' });
+    return;
+  }
+
+  const maxPts = answerRow.max_points && answerRow.max_points > 0 ? answerRow.max_points : 10;
+  const numericScore = Number(overrideScore);
+  if (Number.isNaN(numericScore) || numericScore < 0 || numericScore > maxPts) {
+    res.status(400).json({ error: `Override score must be between 0 and ${maxPts}.` });
+    return;
+  }
+
+  const isCorrectOverride = numericScore >= maxPts * 0.5 ? 1 : 0;
+  db.prepare(`
+    UPDATE answers
+    SET teacher_override_score = ?,
+        points_awarded = ?,
+        teacher_override_note = ?,
+        is_correct = ?,
+        graded_by = 'teacher_override'
+    WHERE id = ? AND attempt_id = ?
+  `).run(numericScore, numericScore, note?.trim() || 'Reviewed by instructor.', isCorrectOverride, parsedAnsId, attemptId);
+
+  const allAnswers = db
+    .prepare(`
+      SELECT a.is_correct, a.points_awarded, a.teacher_override_score, qs.max_points
+      FROM answers a
+      JOIN questions qs ON qs.id = a.question_id
+      WHERE a.attempt_id = ?
+    `)
+    .all(attemptId) as Array<{
+    is_correct: number;
+    points_awarded: number | null;
+    teacher_override_score: number | null;
+    max_points: number | null;
+  }>;
+
+  let earnedTotal = 0;
+  let maxTotal = 0;
+  let correctTotal = 0;
+  for (const row of allAnswers) {
+    const rowMax = row.max_points && row.max_points > 0 ? row.max_points : 10;
+    const rowEarned = row.teacher_override_score ?? row.points_awarded ?? (row.is_correct ? rowMax : 0);
+    earnedTotal += rowEarned;
+    maxTotal += rowMax;
+    if (row.is_correct) correctTotal++;
+  }
+  const newScorePct = maxTotal > 0 ? Math.round((earnedTotal / maxTotal) * 100) : 0;
+
+  db.prepare('UPDATE quiz_attempts SET score_pct = ?, correct_count = ? WHERE id = ?').run(
+    newScorePct,
+    correctTotal,
+    attemptId
+  );
+
+  db.prepare('INSERT INTO notifications (user_id, title, body, category) VALUES (?, ?, ?, ?)').run(
+    ownership.student_id,
+    'Quiz Grade Updated by Instructor',
+    `Your instructor reviewed "${ownership.quiz_title}". Updated attempt score: ${newScorePct}%.`,
+    'grade'
+  );
+  logAudit(tid, 'TEACHER_QUIZ_SCORE_OVERRIDDEN', 'quiz_attempt', String(attemptId), {
+    answerId: parsedAnsId,
+    overrideScore: numericScore,
+    newScorePct,
+  });
+
+  res.json({ ok: true, scorePct: newScorePct, correctCount: correctTotal });
 });
 
 // ========================
@@ -522,7 +764,163 @@ teacherAdminRouter.get('/admin/monitoring', requireRole('admin'), (_req: AuthReq
     `)
     .all();
   const settings = db.prepare('SELECT * FROM platform_settings').all();
-  res.json({ telemetry, summary, auditLogs, settings });
+  const aiStatus = getAiRuntimeStatus();
+  res.json({ telemetry, summary, auditLogs, settings, aiStatus });
+});
+
+teacherAdminRouter.get('/admin/organizations', requireRole('admin'), (_req: AuthRequest, res) => {
+  const orgs = db
+    .prepare(`
+      SELECT o.*,
+             (SELECT COUNT(*) FROM organization_members om WHERE om.org_id = o.id) as member_count,
+             (SELECT COUNT(*) FROM courses c WHERE c.org_id = o.id) as course_count
+      FROM organizations o
+      ORDER BY o.id DESC
+    `)
+    .all() as Array<Record<string, unknown> & { id: number }>;
+
+  const membersStmt = db.prepare(`
+    SELECT om.*, u.full_name, u.email, u.role as user_role
+    FROM organization_members om
+    JOIN users u ON u.id = om.user_id
+    WHERE om.org_id = ?
+    ORDER BY om.id DESC
+  `);
+
+  const organizations = orgs.map((org) => ({
+    ...org,
+    members: membersStmt.all(org.id),
+  }));
+  res.json({ organizations });
+});
+
+teacherAdminRouter.post('/admin/organizations', requireRole('admin'), (req: AuthRequest, res) => {
+  const { name, domain, country, seatLimit } = req.body as {
+    name?: string;
+    domain?: string;
+    country?: string;
+    seatLimit?: number;
+  };
+  if (!name?.trim() || name.trim().length < 2) {
+    res.status(400).json({ error: 'Organization name must be at least 2 characters.' });
+    return;
+  }
+  const safeSeats = Math.min(Math.max(Math.round(Number(seatLimit) || 100), 5), 10000);
+  const ins = db
+    .prepare('INSERT INTO organizations (name, domain, country, seat_limit, admin_user_id) VALUES (?, ?, ?, ?, ?)')
+    .run(name.trim(), domain?.trim().toLowerCase() || '', country?.trim() || 'International', safeSeats, req.user!.id);
+
+  logAudit(req.user!.id, 'ORGANIZATION_CREATED', 'organization', String(ins.lastInsertRowid));
+  res.status(201).json({
+    organization: db.prepare('SELECT * FROM organizations WHERE id = ?').get(Number(ins.lastInsertRowid)),
+  });
+});
+
+teacherAdminRouter.post('/admin/organizations/:id/members', requireRole('admin'), (req: AuthRequest, res) => {
+  const orgId = parsePositiveId(req.params.id);
+  if (!orgId) {
+    res.status(400).json({ error: 'Invalid organization ID.' });
+    return;
+  }
+  const org = db.prepare('SELECT id, seat_limit FROM organizations WHERE id = ?').get(orgId) as
+    | { id: number; seat_limit: number }
+    | undefined;
+  if (!org) {
+    res.status(404).json({ error: 'Organization not found.' });
+    return;
+  }
+
+  const { email, userId, role, classroomName } = req.body as {
+    email?: string;
+    userId?: number;
+    role?: 'student' | 'teacher' | 'org_admin';
+    classroomName?: string;
+  };
+  const memberUser = userId
+    ? (db.prepare('SELECT id, email, full_name FROM users WHERE id = ?').get(Number(userId)) as
+        | { id: number; email: string; full_name: string }
+        | undefined)
+    : email?.trim()
+    ? (db.prepare('SELECT id, email, full_name FROM users WHERE email = ?').get(email.trim().toLowerCase()) as
+        | { id: number; email: string; full_name: string }
+        | undefined)
+    : undefined;
+
+  if (!memberUser) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+
+  const currentMembers = (
+    db.prepare('SELECT COUNT(*) as c FROM organization_members WHERE org_id = ?').get(orgId) as { c: number }
+  ).c;
+  if (currentMembers >= org.seat_limit) {
+    res.status(400).json({ error: `Organization seat limit (${org.seat_limit}) reached.` });
+    return;
+  }
+
+  const safeRole = role === 'teacher' || role === 'org_admin' ? role : 'student';
+  db.prepare(
+    'INSERT OR REPLACE INTO organization_members (org_id, user_id, role, classroom_name) VALUES (?, ?, ?, ?)'
+  ).run(orgId, memberUser.id, safeRole, classroomName?.trim() || 'General Cohort');
+
+  logAudit(req.user!.id, 'ORGANIZATION_MEMBER_ADDED', 'organization', String(orgId), {
+    memberId: memberUser.id,
+    role: safeRole,
+  });
+  res.status(201).json({ ok: true });
+});
+
+teacherAdminRouter.get('/admin/tickets', requireRole('admin'), (_req: AuthRequest, res) => {
+  const tickets = db
+    .prepare(`
+      SELECT t.*, u.full_name as user_name, u.email as user_email, u.role as user_role
+      FROM support_tickets t
+      JOIN users u ON u.id = t.user_id
+      ORDER BY CASE WHEN t.status = 'open' THEN 0 WHEN t.status = 'in_progress' THEN 1 ELSE 2 END, t.id DESC
+    `)
+    .all();
+  res.json({ tickets });
+});
+
+teacherAdminRouter.patch('/admin/tickets/:id', requireRole('admin'), (req: AuthRequest, res) => {
+  const ticketId = parsePositiveId(req.params.id);
+  if (!ticketId) {
+    res.status(400).json({ error: 'Invalid ticket ID.' });
+    return;
+  }
+  const { status, adminReply } = req.body as {
+    status?: 'open' | 'in_progress' | 'resolved';
+    adminReply?: string;
+  };
+  if (status && !['open', 'in_progress', 'resolved'].includes(status)) {
+    res.status(400).json({ error: 'Invalid ticket status.' });
+    return;
+  }
+  const ticket = db.prepare('SELECT id, user_id, subject FROM support_tickets WHERE id = ?').get(ticketId) as
+    | { id: number; user_id: number; subject: string }
+    | undefined;
+  if (!ticket) {
+    res.status(404).json({ error: 'Support ticket not found.' });
+    return;
+  }
+
+  db.prepare(`
+    UPDATE support_tickets
+    SET status = COALESCE(?, status),
+        admin_reply = COALESCE(?, admin_reply),
+        updated_at = datetime('now')
+    WHERE id = ?
+  `).run(status || null, adminReply?.trim() ?? null, ticketId);
+
+  db.prepare('INSERT INTO notifications (user_id, title, body, category) VALUES (?, ?, ?, ?)').run(
+    ticket.user_id,
+    `Support Ticket #${ticketId} Updated`,
+    `Status: ${status || 'updated'} — "${ticket.subject}". ${adminReply?.trim() ? adminReply.trim() : ''}`.trim(),
+    'support'
+  );
+  logAudit(req.user!.id, 'ADMIN_TICKET_UPDATED', 'support_ticket', String(ticketId), { status });
+  res.json({ ticket: db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(ticketId) });
 });
 
 teacherAdminRouter.put('/admin/settings', requireRole('admin'), (req: AuthRequest, res) => {
@@ -549,3 +947,34 @@ teacherAdminRouter.put('/admin/settings', requireRole('admin'), (req: AuthReques
   logAudit(req.user!.id, 'PLATFORM_SETTINGS_UPDATED', 'settings', 'global');
   res.json({ settings: db.prepare('SELECT * FROM platform_settings').all() });
 });
+
+teacherAdminRouter.get('/admin/backup', requireRole('admin'), (req: AuthRequest, res) => {
+  const dataDir = path.resolve(process.cwd(), 'data');
+  const backupName = `studypilot-backup-${new Date().toISOString().slice(0, 10)}-${crypto.randomBytes(3).toString('hex')}.db`;
+  const tempPath = path.resolve(dataDir, backupName);
+  if (!tempPath.startsWith(dataDir + path.sep)) {
+    res.status(400).json({ error: 'Invalid backup destination path.' });
+    return;
+  }
+
+  try {
+    const escapedPath = tempPath.replace(/'/g, "''");
+    db.exec(`VACUUM INTO '${escapedPath}';`);
+    logAudit(req.user!.id, 'ADMIN_DATABASE_BACKUP', 'database', backupName);
+    res.download(tempPath, `studypilot-backup-${new Date().toISOString().slice(0, 10)}.db`, () => {
+      try {
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    });
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Database backup failed.' });
+  }
+});
+

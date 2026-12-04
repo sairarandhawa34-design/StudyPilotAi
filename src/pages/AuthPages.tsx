@@ -117,6 +117,13 @@ export function AuthPages({ mode, onNavigate, onAuthSuccess }: AuthPagesProps) {
       {/* Main Form Card */}
       <div className="lg:col-span-7 p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6">
         <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => onNavigate('home')}
+            className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+          >
+            ← Back to Home
+          </button>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
             {mode === 'login' && 'Sign in to StudyPilot AI'}
             {mode === 'register' && 'Create your StudyPilot AI account'}
@@ -182,7 +189,7 @@ export function AuthPages({ mode, onNavigate, onAuthSuccess }: AuthPagesProps) {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors"
+              className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl sp-gradient-btn disabled:opacity-60"
             >
               {loading ? 'Signing in...' : 'Sign In'}
             </button>
@@ -260,7 +267,7 @@ export function AuthPages({ mode, onNavigate, onAuthSuccess }: AuthPagesProps) {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors"
+              className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl sp-gradient-btn disabled:opacity-60"
             >
               {loading ? 'Creating Account...' : 'Create Account'}
             </button>
@@ -381,7 +388,7 @@ export function AuthPages({ mode, onNavigate, onAuthSuccess }: AuthPagesProps) {
                 type="button"
                 disabled={loading}
                 onClick={() => void handleLogin(demo.email, 'StudyPilot123!')}
-                className="w-full py-2 px-3 text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 rounded-lg transition-colors"
+                className="w-full py-2 px-3 text-xs font-semibold text-blue-700 dark:text-violet-200 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 border border-violet-200 dark:border-violet-800 rounded-lg transition-colors"
               >
                 Sign in as {demo.label.split(' ')[1]}
               </button>

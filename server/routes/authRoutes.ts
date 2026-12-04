@@ -6,6 +6,8 @@ import {
   signAuthToken,
   verifyAuthToken,
   revokeAuthToken,
+  setAuthCookie,
+  clearAuthCookie,
   logAudit,
   type AuthRequest,
 } from '../auth.ts';
@@ -66,6 +68,7 @@ authRouter.post('/auth/register', (req, res) => {
     );
 
     const token = signAuthToken({ uid: userId, email: normalizedEmail, role: safeRole, tv: 1 });
+    setAuthCookie(req, res, token);
     logAudit(userId, 'USER_REGISTERED', 'user', String(userId), { role: safeRole });
 
     res.status(201).json({
@@ -118,6 +121,7 @@ authRouter.post('/auth/login', (req, res) => {
     }
 
     const token = signAuthToken({ uid: user.id, email: user.email, role: user.role, tv: user.token_version });
+    setAuthCookie(req, res, token);
     logAudit(user.id, 'USER_LOGIN', 'user', String(user.id));
 
     res.json({
@@ -137,47 +141,43 @@ authRouter.post('/auth/login', (req, res) => {
 });
 
 authRouter.post('/auth/logout', requireAuth, (req: AuthRequest, res) => {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
+  const token = req.authToken;
+  if (token) {
     const payload = verifyAuthToken(token);
     if (payload) {
       revokeAuthToken(token, req.user?.id ?? null, payload.exp);
     }
   }
+  clearAuthCookie(req, res);
   if (req.user) {
     logAudit(req.user.id, 'USER_LOGOUT', 'user', String(req.user.id));
   }
   res.json({ ok: true, revoked: true });
 });
 
-authRouter.post('/auth/forgot-password', (req, res) => {
+authRouter.post('/auth/forgot-password', async (req, res) => {
   const { email } = req.body as { email?: string };
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
     res.status(400).json({ error: 'Please enter a valid email address.' });
     return;
   }
 
-  const emailProviderConfigured = Boolean(
-    (process.env.SMTP_HOST && process.env.SMTP_HOST.trim()) ||
-      (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim())
-  );
-
-  if (!emailProviderConfigured) {
+  const resendKey = process.env.RESEND_API_KEY?.trim() || '';
+  if (!resendKey) {
     res.json({
       message:
-        'Password reset email delivery is not configured on this server (SMTP_HOST or RESEND_API_KEY secret missing). Signed-in users can update their password directly in Profile & Settings.',
+        'Password reset email delivery is not configured on this server (RESEND_API_KEY secret missing). Signed-in users can update their password directly in Profile & Settings.',
       emailServiceConfigured: false,
     });
     return;
   }
 
-  const user = db.prepare('SELECT id, email FROM users WHERE email = ?').get(email.trim().toLowerCase()) as
-    | { id: number; email: string }
+  const user = db.prepare('SELECT id, email, full_name FROM users WHERE email = ?').get(email.trim().toLowerCase()) as
+    | { id: number; email: string; full_name: string }
     | undefined;
 
   if (user) {
-    const rawToken = crypto.randomBytes(6).toString('hex').toUpperCase();
+    const rawToken = crypto.randomBytes(4).toString('hex').toUpperCase();
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
@@ -186,11 +186,35 @@ authRouter.post('/auth/forgot-password', (req, res) => {
       tokenHash,
       expiresAt
     );
+
+    const fromAddress = process.env.RESEND_FROM_EMAIL?.trim() || 'StudyPilot AI <onboarding@resend.dev>';
+    const mailRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [user.email],
+        subject: 'StudyPilot AI — Password Reset Verification Code',
+        text: `Hello ${user.full_name},\n\nYour password reset verification code is: ${rawToken}\n\nThis code expires in 15 minutes. If you did not request this, you can safely ignore this email.`,
+      }),
+    }).catch(() => null);
+
+    if (!mailRes || !mailRes.ok) {
+      res.status(502).json({
+        error: 'Email service failed to deliver the reset verification email. Please verify RESEND_API_KEY and sender domain.',
+        emailServiceConfigured: true,
+      });
+      return;
+    }
+
     logAudit(user.id, 'PASSWORD_RESET_REQUESTED', 'user', String(user.id));
   }
 
   res.json({
-    message: 'If an account matches that email, password reset instructions have been queued.',
+    message: 'If an account matches that email, a verification code has been sent.',
     emailServiceConfigured: true,
   });
 });
@@ -245,6 +269,7 @@ authRouter.get('/auth/me', requireAuth, (req: AuthRequest, res) => {
     .get(uid) as { count: number };
 
   res.json({
+    token: req.authToken,
     user: req.user,
     profile,
     subscription,
@@ -260,6 +285,8 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
     academicLevel,
     dailyStudyTargetMins,
     preferredLanguage,
+    timezone,
+    currency,
     bio,
     currentPassword,
     newPassword,
@@ -269,6 +296,8 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
     academicLevel?: string;
     dailyStudyTargetMins?: number;
     preferredLanguage?: string;
+    timezone?: string;
+    currency?: string;
     bio?: string;
     currentPassword?: string;
     newPassword?: string;
@@ -306,6 +335,7 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
       token_version: number;
     };
     rotatedToken = signAuthToken({ uid, email: tvRow.email, role: tvRow.role, tv: tvRow.token_version });
+    setAuthCookie(req, res, rotatedToken);
   }
 
   if (fullName !== undefined) {
@@ -316,12 +346,19 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
     db.prepare("UPDATE users SET full_name = ?, updated_at = datetime('now') WHERE id = ?").run(fullName.trim(), uid);
   }
 
+  const safeCurrency =
+    currency && ['USD', 'EUR', 'GBP', 'PKR'].includes(currency.trim().toUpperCase())
+      ? currency.trim().toUpperCase()
+      : null;
+
   db.prepare(`
     UPDATE profiles
     SET institution = COALESCE(?, institution),
         academic_level = COALESCE(?, academic_level),
         daily_study_target_mins = COALESCE(?, daily_study_target_mins),
         preferred_language = COALESCE(?, preferred_language),
+        timezone = COALESCE(?, timezone),
+        currency = COALESCE(?, currency),
         bio = COALESCE(?, bio),
         updated_at = datetime('now')
     WHERE user_id = ?
@@ -330,6 +367,8 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
     academicLevel !== undefined ? academicLevel.trim() : null,
     safeTargetMins,
     preferredLanguage !== undefined ? preferredLanguage.trim() : null,
+    timezone !== undefined && timezone.trim() ? timezone.trim().slice(0, 64) : null,
+    safeCurrency,
     bio !== undefined ? bio.trim() : null,
     uid
   );
@@ -354,6 +393,83 @@ authRouter.put('/profile', requireAuth, (req: AuthRequest, res) => {
     },
     profile,
   });
+});
+
+authRouter.get('/privacy/export', requireAuth, (req: AuthRequest, res) => {
+  const uid = req.user!.id;
+  const profile = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(uid);
+  const documents = db
+    .prepare('SELECT id, title, original_filename, file_type, subject, page_count, created_at FROM documents WHERE user_id = ?')
+    .all(uid);
+  const notes = db.prepare('SELECT id, subject, title, summary_mode, content_markdown, created_at FROM notes WHERE user_id = ?').all(uid);
+  const quizAttempts = db
+    .prepare('SELECT id, quiz_id, score_pct, correct_count, total_questions, duration_seconds, completed_at FROM quiz_attempts WHERE user_id = ?')
+    .all(uid);
+  const flashcards = db.prepare('SELECT id, subject, question, answer, created_at FROM flashcards WHERE user_id = ?').all(uid);
+  const studyPlans = db.prepare('SELECT id, subject, exam_date, daily_target_mins, created_at FROM study_plans WHERE user_id = ?').all(uid);
+  const conversations = db.prepare('SELECT id, title, subject, created_at FROM conversations WHERE user_id = ?').all(uid);
+
+  logAudit(uid, 'PRIVACY_DATA_EXPORTED', 'user', String(uid));
+  res.json({
+    exportedAt: new Date().toISOString(),
+    account: req.user,
+    profile,
+    documents,
+    notes,
+    quizAttempts,
+    flashcards,
+    studyPlans,
+    conversations,
+  });
+});
+
+authRouter.delete('/privacy/account', requireAuth, async (req: AuthRequest, res) => {
+  const uid = req.user!.id;
+  const { password } = (req.body || {}) as { password?: string };
+
+  const userRow = db
+    .prepare('SELECT id, role, is_demo, password_hash FROM users WHERE id = ?')
+    .get(uid) as { id: number; role: string; is_demo: number; password_hash: string } | undefined;
+
+  if (!userRow) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  if (userRow.is_demo) {
+    res.status(403).json({ error: 'Shared demo accounts cannot be permanently deleted.' });
+    return;
+  }
+  if (!password || !verifyPassword(password, userRow.password_hash)) {
+    res.status(400).json({ error: 'Please enter your current password to confirm account deletion.' });
+    return;
+  }
+  if (userRow.role === 'admin') {
+    const activeAdmins = (
+      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND is_active = 1").get() as { c: number }
+    ).c;
+    if (activeAdmins <= 1) {
+      res.status(400).json({ error: 'Cannot delete the last active administrator account.' });
+      return;
+    }
+  }
+
+  const { deleteStoredFile } = await import('../services/fileStorage.ts');
+  const docs = db.prepare('SELECT storage_path FROM documents WHERE user_id = ?').all(uid) as Array<{ storage_path: string }>;
+  for (const d of docs) {
+    if (d.storage_path) deleteStoredFile(d.storage_path);
+  }
+
+  let expMs: number | null = null;
+  if (req.authToken) {
+    const payload = verifyAuthToken(req.authToken);
+    if (payload) expMs = payload.exp;
+  }
+  clearAuthCookie(req, res);
+  db.prepare('DELETE FROM users WHERE id = ?').run(uid);
+  if (req.authToken && expMs) {
+    revokeAuthToken(req.authToken, null, expMs);
+  }
+  res.json({ ok: true, deleted: true });
 });
 
 authRouter.post('/contact', (req, res) => {
